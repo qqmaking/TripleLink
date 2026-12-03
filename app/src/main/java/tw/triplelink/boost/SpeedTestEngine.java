@@ -6,6 +6,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 /** Bounded application-layer HTTPS speed measurements. No Android dependency. */
 public final class SpeedTestEngine {
@@ -56,8 +57,11 @@ public final class SpeedTestEngine {
     private final String base;
     private final ConnectionFactory factory;
     private final Control control;
-    public SpeedTestEngine(ConnectionFactory f, Control c){this(BASE,f,c);}
-    SpeedTestEngine(String base, ConnectionFactory f, Control c){this.base=base;factory=f;control=c;}
+    private final LongConsumer downloaded;
+    public SpeedTestEngine(ConnectionFactory f, Control c){this(BASE,f,c,ignored->{});}
+    public SpeedTestEngine(ConnectionFactory f,Control c,LongConsumer progress){this(BASE,f,c,progress);}
+    SpeedTestEngine(String base, ConnectionFactory f, Control c){this(base,f,c,ignored->{});}
+    private SpeedTestEngine(String base,ConnectionFactory f,Control c,LongConsumer progress){this.base=base;factory=f;control=c;downloaded=progress;}
     private static String describe(Exception e){String m=e.getMessage();if(e instanceof SocketTimeoutException)return "逾時";if(e instanceof InterruptedIOException)return "中止";return m!=null&&m.startsWith("HTTP ")?m:e.getClass().getSimpleName();}
     private static double elapsed(long start){return (System.nanoTime()-start)/1e9;}
     private static double mbps(long bytes,double seconds){return bytes*8.0/Math.max(seconds,0.000001)/1e6;}
@@ -88,7 +92,7 @@ public final class SpeedTestEngine {
         r.expect200();
         try(InputStream in=r.conn.getInputStream()){
             byte[] buf=new byte[32768];long start=System.nanoTime();
-            while(total<requested){r.check();int n=in.read(buf,0,(int)Math.min(buf.length,requested-total));if(n<0)break;total+=n;}
+            while(total<requested){r.check();int n=in.read(buf,0,(int)Math.min(buf.length,requested-total));if(n<0)break;total+=n;if(n>0)downloaded.accept(n);}
             r.check();double secs=elapsed(start);
             if(total!=requested)throw new EOFException("incomplete download");
             return new Transfer(mbps(total,secs),total,secs,null);

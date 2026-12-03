@@ -31,9 +31,9 @@ public final class SpeedTestActivity extends Activity {
         plan=new RadioGroup(this);plan.setOrientation(RadioGroup.VERTICAL);
         RadioButton quick=new RadioButton(this);quick.setId(1);quick.setText("快速測試（每路下載 2 MB + 上傳 1 MB）");plan.addView(quick);
         RadioButton standard=new RadioButton(this);standard.setId(2);standard.setText("進階測試（每路下載 20 MB + 上傳 5 MB）");plan.addView(standard);plan.check(1);root.addView(plan);
-        label("測試會使用行動數據，可能產生費用；三路進階測試最多約 75 MB 應用層資料，另有協定流量。高速網路短測可能低估峰值。",14,0xff805526);
+        label("測試會使用行動數據，可能產生費用；四路進階測試最多約 100 MB 應用層資料，另有協定流量。高速網路短測可能低估峰值。",14,0xff805526);
         startButtons.add(button("測試各路獨立速度（依序）",v->run("speed_individual")));
-        startButtons.add(button("測試各路同時速度（並行）",v->run("speed_parallel")));
+        startButtons.add(button("測試雙 SIM ＋ 雙 Wi-Fi（並行）",v->run("speed_parallel")));
         startButtons.add(button("實測系統預設網路速度",v->run("speed_default")));
         cancel=button("取消測速",v->startForegroundService(new Intent(this,BondService.class).setAction("speed_cancel")));
         label("測試結果",21,0xff10243b);busy=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);busy.setIndeterminate(true);root.addView(busy);status=label(BondService.speedStatus,16,0xff16695f);results=label(BondService.speedResults,16,0xff10243b);results.setTextIsSelectable(true);
