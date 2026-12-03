@@ -1,0 +1,39 @@
+name: TripleLink Android build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Install SDK
+        run: |
+          if sdkmanager "platforms;android-37" "build-tools;36.0.0"; then
+            echo SDK_API=37 >> "$GITHUB_ENV"
+          else
+            sdkmanager "platforms;android-36" "build-tools;36.0.0"
+            echo SDK_API=36 >> "$GITHUB_ENV"
+          fi
+      - run: bash tests/test-speed.sh
+      - run: cd server && python3 -m unittest -v
+      - name: Build preview APK
+        run: |
+          gradle --no-daemon :app:assembleDebug -PsdkApi="$SDK_API"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TripleLink-preview-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
