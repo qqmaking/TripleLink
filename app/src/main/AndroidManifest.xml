@@ -19,10 +19,8 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>
         </receiver>
-        <service android:name=".BondService" android:exported="true" android:directBootAware="true" android:permission="android.permission.BIND_VPN_SERVICE" android:foregroundServiceType="specialUse">
-            <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled local multi-network traffic routing and connectivity diagnostics"/>
-            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="true"/>
+        <service android:name=".BondService" android:exported="false" android:directBootAware="true" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled maintenance and diagnostics of available network connections"/>
         </service>
     </application>
 </manifest>
