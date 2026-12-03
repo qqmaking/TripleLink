@@ -107,12 +107,14 @@ public final class SpeedTestEngine {
         r.expect200();double secs=elapsed(start);try(InputStream in=r.conn.getInputStream()){in.read();}r.check();
         return new Transfer(mbps(total,secs),total,secs,null);
     }catch(Exception e){return Transfer.failed(total,e);}}
-    public Result measure(String label, Plan plan, Consumer<String> progress){
+    public Result measure(String label, Plan plan, Consumer<String> progress){return measure(label,plan,progress,()->{});}
+    public Result measure(String label, Plan plan, Consumer<String> progress,Runnable beforeDownload){
         List<Double> lat=new ArrayList<>();double diff=0;int pairs=0;Double previous=null;int attempted=0;
         for(int i=0;i<plan.latencySamples&&!control.isCancelled();i++){
             progress.accept("延遲測試 "+(i+1)+"/"+plan.latencySamples);attempted++;
             try{double ms=latency();lat.add(ms);if(previous!=null){diff+=Math.abs(ms-previous);pairs++;}previous=ms;}catch(Exception e){previous=null;}
         }
+        if(!control.isCancelled()){progress.accept("等待同步下載");beforeDownload.run();}
         progress.accept("下載測試");Transfer down=control.isCancelled()?Transfer.failed(0,new InterruptedIOException()):download(plan.downBytes);
         progress.accept("上傳測試");Transfer up=control.isCancelled()?Transfer.failed(0,new InterruptedIOException()):upload(plan.upBytes);
         return new Result(label,median(lat),pairs>0?diff/pairs:Double.NaN,lat.size(),attempted,down,up,control.isCancelled());

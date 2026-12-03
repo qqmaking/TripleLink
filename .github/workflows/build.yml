@@ -48,7 +48,7 @@ jobs:
           if grep -E "BIND_VPN_SERVICE|android.net.VpnService" "$RUNNER_TEMP/manifest.txt"; then exit 1; fi
           if unzip -Z1 "$apk" | grep "libhev-socks5-tunnel"; then exit 1; fi
           mkdir -p handoff
-          cp "$apk" handoff/TripleLink-v0.5.0-unsigned.apk
+          cp "$apk" handoff/TripleLink-v0.6.0-unsigned.apk
           sigjar="$(find "$HOME/.gradle/caches/modules-2/files-2.1/com.android.tools.build/apksig" -type f -name 'apksig-*.jar' | sort -V | tail -1)"
           test -s "$sigjar"
           cp "$sigjar" handoff/apksig.jar
@@ -56,6 +56,6 @@ jobs:
           (cd handoff && sha256sum *.apk *.jar > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: TripleLink-v0.5.0-signing-handoff
+          name: TripleLink-v0.6.0-signing-handoff
           path: handoff/
           if-no-files-found: error

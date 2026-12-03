@@ -6,8 +6,8 @@ android {
         applicationId 'tw.triplelink.boost'
         minSdk 33
         targetSdk = providers.gradleProperty('sdkApi').orElse('37').get().toInteger()
-        versionCode 5
-        versionName '0.5.0'
+        versionCode 6
+        versionName '0.6.0'
     }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     signingConfigs {

@@ -13,6 +13,7 @@
     <application android:label="四路網路維持" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:icon="@drawable/ic_triple" android:allowBackup="false" android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
         <activity android:name=".SpeedTestActivity" android:exported="false"/>
+        <activity android:name=".SimDiagnosticsActivity" android:exported="false"/>
         <receiver android:name=".BootReceiver" android:exported="false" android:directBootAware="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>

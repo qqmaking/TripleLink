@@ -7,6 +7,7 @@ import android.net.wifi.*;
 import android.os.*;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -21,6 +22,9 @@ public final class BondService extends Service {
     private final ExecutorService pool=Executors.newCachedThreadPool();
     private ConnectivityManager.NetworkCallback cellular;
     private final Map<Integer,SimRequest> simRequests=new HashMap<>();
+    private final Map<Integer,SimRequest> simListeners=new HashMap<>();
+    private final Map<Integer,String> simErrors=new HashMap<>();
+    public static volatile String simDiagnostics="等待診斷";
     private volatile Map<Integer,Integer> simSlots=Map.of();
     private volatile String simState="等待雙 SIM 權限與偵測";
     private long nextSimRequest;
@@ -44,6 +48,7 @@ public final class BondService extends Service {
             .addAction(new Notification.Action.Builder(null,"停止",PendingIntent.getService(this,1,new Intent(this,BondService.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)).build()).build();
         if(Build.VERSION.SDK_INT>=34)startForeground(1,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);else startForeground(1,n);
         if("enable".equals(action))setAuto(this,true);
+        if("retry".equals(action)&&!testing){clock.execute(()->{clearSimRequests();nextSimRequest=0;refresh();});}
         if(!running){running=true;clock.scheduleWithFixedDelay(()->{try{refresh();}catch(RuntimeException ex){status="網路偵測錯誤："+ex.getClass().getSimpleName();}},0,2,TimeUnit.SECONDS);}
         if("speed_cancel".equals(action)){SpeedTestEngine.Control c=speedControl;if(c!=null){speedStatus="正在取消測速";c.cancel();}}
         if(("test".equals(action)||"speed_individual".equals(action)||"speed_parallel".equals(action)||"speed_default".equals(action))&&!testing){
@@ -64,11 +69,23 @@ public final class BondService extends Service {
     // association evidence; privileged NetworkCapabilities subscription IDs
     // are not available to a normal app.
     private final class SimRequest extends ConnectivityManager.NetworkCallback {
-        final int subId; volatile Network network; volatile boolean unavailable;
+        final int subId;
+        final long started=SystemClock.elapsedRealtime();
+        final Set<Network> networks=ConcurrentHashMap.newKeySet();
+        final Set<Network> blocked=ConcurrentHashMap.newKeySet();
+        volatile boolean unavailable;
         SimRequest(int id){subId=id;}
-        @Override public void onAvailable(Network n){network=n;unavailable=false;}
-        @Override public void onLost(Network n){if(Objects.equals(network,n))network=null;}
-        @Override public void onUnavailable(){network=null;unavailable=true;}
+        @Override public void onAvailable(Network n){networks.add(n);unavailable=false;}
+        @Override public void onLost(Network n){networks.remove(n);blocked.remove(n);}
+        @Override public void onUnavailable(){networks.clear();blocked.clear();unavailable=true;}
+        @Override public void onBlockedStatusChanged(Network n,boolean b){if(b)blocked.add(n);else blocked.remove(n);}
+        Set<Network> usable(){Set<Network> out=new HashSet<>(networks);out.removeAll(blocked);return out;}
+        String describe(){
+            if(unavailable)return "系統未提供網路";
+            if(!networks.isEmpty())return "取得 "+networks.size()+" 個網路（封鎖 "+blocked.size()+"）";
+            long secs=(SystemClock.elapsedRealtime()-started)/1000;
+            return secs>=30?"已等待 "+secs+" 秒，尚未收到網路":"申請中 "+secs+" 秒";
+        }
     }
     private synchronized void updateSimRequests(){
         if(!running)return;
@@ -88,7 +105,46 @@ public final class BondService extends Service {
             }
         }catch(RuntimeException e){simState="未取得電話狀態權限，僅維持一般行動網路";}
         simSlots=Map.copyOf(active);
-        Iterator<Map.Entry<Integer,SimRequest>> it=simRequests.entrySet().iterator();
+        prune(simRequests,active);prune(simListeners,active);
+        simErrors.keySet().retainAll(active.keySet());
+        // Use a generic request as fallback when explicit subscription requests
+        // cannot be used. Do not set the default data subscription or special APNs.
+        if(active.isEmpty())requestCell();
+        for(int id:active.keySet()){
+            try{
+                NetworkRequest req=new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                    .setNetworkSpecifier(new TelephonyNetworkSpecifier.Builder().setSubscriptionId(id).build())
+                    .build();
+                if(!simListeners.containsKey(id)){
+                    try{
+                        SimRequest listener=new SimRequest(id);
+                        cm.registerNetworkCallback(req,listener);
+                        simListeners.put(id,listener);
+                    }catch(RuntimeException ex){simErrors.put(id,"被動監聽："+ex.getClass().getSimpleName());}
+                }
+                if(!simRequests.containsKey(id)){
+                    try{
+                        SimRequest cb=new SimRequest(id);
+                        // No short request timeout: keep the user-authorized
+                        // unrestricted INTERNET request active across OEM handovers.
+                        cm.requestNetwork(req,cb);
+                        simRequests.put(id,cb);
+                    }catch(RuntimeException ex){simErrors.put(id,"主動申請："+ex.getClass().getSimpleName());}
+                }
+            }catch(RuntimeException ex){simErrors.put(id,"建立請求："+ex.getClass().getSimpleName());}
+        }
+        if(simRequests.isEmpty())requestCell();
+        else if(cellular!=null){
+            try{cm.unregisterNetworkCallback(cellular);}catch(RuntimeException ignored){}
+            cellular=null;
+        }
+        if(readable)simState=active.size()+" 張有效 SIM；雙卡數據需系統允許";
+    }
+    private void prune(Map<Integer,SimRequest> callbacks,Map<Integer,Integer> active){
+        Iterator<Map.Entry<Integer,SimRequest>> it=callbacks.entrySet().iterator();
         while(it.hasNext()){
             Map.Entry<Integer,SimRequest> e=it.next();
             if(!active.containsKey(e.getKey())||e.getValue().unavailable){
@@ -96,40 +152,70 @@ public final class BondService extends Service {
                 it.remove();
             }
         }
-        // Keep a generic request for fallback. Never modify the preferred
-        // data subscription, enable disabled mobile data, or request hidden APNs.
-        requestCell();
-        for(int id:active.keySet()){
-            if(simRequests.containsKey(id))continue;
-            try{
-                SimRequest cb=new SimRequest(id);
-                NetworkRequest req=new NetworkRequest.Builder()
-                    .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .setNetworkSpecifier(new TelephonyNetworkSpecifier.Builder().setSubscriptionId(id).build())
-                    .build();
-                cm.requestNetwork(req,cb,12000);
-                simRequests.put(id,cb);
-            }catch(RuntimeException ignored){}
-        }
-        if(readable)simState=active.size()+" 張有效 SIM；雙卡數據需系統允許";
     }
     private synchronized void clearSimRequests(){
-        for(SimRequest cb:simRequests.values())try{cm.unregisterNetworkCallback(cb);}catch(RuntimeException ignored){}
-        simRequests.clear();simSlots=Map.of();
+        for(Map<Integer,SimRequest> map:List.of(simRequests,simListeners)){
+            for(SimRequest cb:map.values())try{cm.unregisterNetworkCallback(cb);}catch(RuntimeException ignored){}
+            map.clear();
+        }
+        simErrors.clear();simSlots=Map.of();
+    }
+    private String yes(boolean x){return x?"是":"否";}
+    private String dataState(int x){
+        return switch(x){
+            case TelephonyManager.DATA_CONNECTED -> "已連線";
+            case TelephonyManager.DATA_CONNECTING -> "連線中";
+            case TelephonyManager.DATA_DISCONNECTED -> "未連線";
+            case TelephonyManager.DATA_SUSPENDED -> "暫停";
+            default -> "其他／未知";
+        };
+    }
+    private synchronized String diagnostics(){
+        StringBuilder b=new StringBuilder();
+        TelephonyManager tm=getSystemService(TelephonyManager.class);
+        int def=-1,active=-1;
+        try{def=SubscriptionManager.getDefaultDataSubscriptionId();active=SubscriptionManager.getActiveDataSubscriptionId();}catch(RuntimeException ignored){}
+        b.append("預設數據卡：").append(simSlots.containsKey(def)?"SIM "+(simSlots.get(def)+1):"未知")
+            .append("；目前數據卡：").append(simSlots.containsKey(active)?"SIM "+(simSlots.get(active)+1):"未知");
+        if(tm!=null)try{
+            b.append("\n啟用邏輯數據機：").append(tm.getActiveModemCount());
+            int multi=tm.isMultiSimSupported();
+            b.append("；多 SIM 註冊：").append(multi==TelephonyManager.MULTISIM_ALLOWED?"支援":multi==TelephonyManager.MULTISIM_NOT_SUPPORTED_BY_CARRIER?"電信商限制":multi==TelephonyManager.MULTISIM_NOT_SUPPORTED_BY_HARDWARE?"硬體限制":"未知");
+            b.append("（不代表雙數據）");
+        }catch(RuntimeException ignored){}
+        for(int slot=0;slot<2;slot++){
+            int id=-1;
+            for(Map.Entry<Integer,Integer> e:simSlots.entrySet())if(e.getValue()==slot){id=e.getKey();break;}
+            b.append("\n\nSIM ").append(slot+1).append("：");
+            if(id<0){b.append("未偵測／電話狀態未授權");continue;}
+            if(tm!=null)try{
+                TelephonyManager sub=tm.createForSubscriptionId(id);
+                b.append("數據開關 ").append(yes(sub.isDataEnabled()))
+                    .append("；系統允許數據 ").append(yes(sub.isDataConnectionAllowed()))
+                    .append("；狀態 ").append(dataState(sub.getDataState()));
+            }catch(RuntimeException ex){b.append("電話網路資訊不可讀（").append(ex.getClass().getSimpleName()).append("）");}
+            SimRequest req=simRequests.get(id),listen=simListeners.get(id);
+            b.append("\n主動請求：").append(req==null?"未建立":req.describe());
+            b.append("\n原廠既有路徑監聽：").append(listen==null?"未建立":listen.describe());
+            if(simErrors.containsKey(id))b.append("\n").append(simErrors.get(id));
+        }
+        return b.toString();
     }
     private record Link(Network n,String label,int estimate,int simSlot){
         String key(){return Long.toString(n.getNetworkHandle());}
     }
-    private synchronized List<Link> links(){
+    private List<Link> links(){return links(false);}
+    private synchronized List<Link> links(boolean includeUnvalidated){
         List<Link> list=new ArrayList<>();
         Set<String> interfaces=new HashSet<>();Set<Network> used=new HashSet<>();
         Set<Integer> usedSlots=new HashSet<>();
         Map<Network,Set<Integer>> mapping=new HashMap<>();
-        for(Map.Entry<Integer,SimRequest> e:simRequests.entrySet()){
-            Network n=e.getValue().network;Integer slot=simSlots.get(e.getKey());
-            if(n!=null&&slot!=null)mapping.computeIfAbsent(n,k->new HashSet<>()).add(slot);
-        }
+        for(Map<Integer,SimRequest> map:List.of(simRequests,simListeners))
+            for(Map.Entry<Integer,SimRequest> e:map.entrySet()){
+                Integer slot=simSlots.get(e.getKey());
+                if(slot!=null)for(Network n:e.getValue().usable())
+                    mapping.computeIfAbsent(n,k->new HashSet<>()).add(slot);
+            }
         Network[] networks=cm.getAllNetworks();
         Arrays.sort(networks,Comparator.comparingLong(Network::getNetworkHandle));
         int wifi=0,cell=0;
@@ -140,7 +226,7 @@ public final class BondService extends Service {
             NetworkCapabilities c=cm.getNetworkCapabilities(n);LinkProperties lp=cm.getLinkProperties(n);
             if(c==null||lp==null||lp.getInterfaceName()==null
                 ||!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                ||!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                ||(!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)&&(!includeUnvalidated||c.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)))
                 ||!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 ||!c.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED))continue;
             String iface=lp.getInterfaceName();
@@ -164,7 +250,7 @@ public final class BondService extends Service {
                 cell++;
             }else continue;
             used.add(n);interfaces.add(iface);
-            list.add(new Link(n,label+" ["+iface+"]",c.getLinkDownstreamBandwidthKbps(),slot));
+            list.add(new Link(n,label+" ["+iface+"]"+(c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)?"":"（待 HTTPS 驗證）"),c.getLinkDownstreamBandwidthKbps(),slot));
         }
         return list;
     }
@@ -206,6 +292,9 @@ public final class BondService extends Service {
             if(!matched)b.append("\nSIM ").append(slot+1).append(simSlots.containsValue(slot)?"：未確認獨立上網":"：未偵測／未授權");
         }
         b.append("\n").append(simState);
+        int candidates=links(true).size();
+        if(candidates>found.size())b.append("\n另有 ").append(candidates-found.size()).append(" 條待 HTTPS 驗證候選路徑");
+        simDiagnostics=diagnostics();
         channels=found.size()+" / 4 條可用網路\n"+b;
         status=isVpn(current)?"偵測到其他 VPN（本 App 未啟用 VPN）":"免 VPN 網路維持中 · "+found.size()+"/4 條可用網路";
         metrics=testResult+(lastVerified>0?"\n上次測試："+new java.text.SimpleDateFormat("HH:mm:ss",Locale.ROOT).format(new Date(lastVerified)):"")+"\n其他 App 的各路流量由系統控制，無法從本 App 驗證。";
@@ -226,14 +315,15 @@ public final class BondService extends Service {
             }else{
                 if(isVpn(current)){speedStatus="偵測到其他 VPN，請先關閉以確保測試正確";return;}
                 // Wait briefly for requested cellular/dual WLAN links to become available.
-                for(int wait=0;wait<15&&links().size()<4&&!control.isCancelled();wait++){
-                    speedStatus="等待各網路驗證（"+links().size()+"/4）";Thread.sleep(1000);
+                for(int wait=0;wait<30&&links(true).size()<4&&!control.isCancelled();wait++){
+                    speedStatus="等待各網路（候選 "+links(true).size()+"/4）";Thread.sleep(1000);
                 }
-                for(Link l:links())targets.add(new TestRoute(l.n,l.label));
+                for(Link l:links(true))targets.add(new TestRoute(l.n,l.label));
                 if(targets.isEmpty()){speedStatus="沒有已驗證可上網的獨立網路";return;}
                 title=(concurrent?"各路同時測試":"各路依序測試")+"｜偵測到 "+targets.size()+"/4 路（各路直接上網）";
             }
             DownloadOverlap overlap=new DownloadOverlap();
+            CountDownLatch downloadGate=new CountDownLatch(targets.size());
             Map<String,String> stage=new ConcurrentHashMap<>();Map<String,SpeedTestEngine.Result> results=new ConcurrentHashMap<>();
             Runnable publish=()->{
                 StringBuilder out=new StringBuilder(title).append('\n');
@@ -246,7 +336,8 @@ public final class BondService extends Service {
                 Runnable job=()->{
                     if(control.isCancelled())return;
                     SpeedTestEngine engine=new SpeedTestEngine(url->(HttpURLConnection)r.network.openConnection(url),control, bytes->overlap.record(r.label,bytes,System.nanoTime()));
-                    SpeedTestEngine.Result result=engine.measure(r.label,plan,p->{stage.put(r.label,p);publish.run();});
+                    Runnable align=()->{if(!concurrent)return;downloadGate.countDown();try{long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);while(!control.isCancelled()&&System.nanoTime()<until&&!downloadGate.await(200,TimeUnit.MILLISECONDS)){} }catch(InterruptedException ex){Thread.currentThread().interrupt();}};
+                    SpeedTestEngine.Result result=engine.measure(r.label,plan,p->{stage.put(r.label,p);publish.run();},align);
                     results.put(r.label,result);publish.run();
                 };
                 if(concurrent)tasks.add(pool.submit(job));else job.run();
@@ -277,5 +368,5 @@ public final class BondService extends Service {
     }
 
 
-    @Override public void onDestroy(){running=false;SpeedTestEngine.Control c=speedControl;if(c!=null)c.cancel();clock.shutdownNow();clearSimRequests();clearDualRequests();if(cellular!=null)try{cm.unregisterNetworkCallback(cellular);}catch(RuntimeException ignored){}pool.shutdownNow();status="已停止";channels="等待重新啟動";metrics="服務已停止";stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
+    @Override public void onDestroy(){running=false;SpeedTestEngine.Control c=speedControl;if(c!=null)c.cancel();clock.shutdownNow();clearSimRequests();clearDualRequests();if(cellular!=null)try{cm.unregisterNetworkCallback(cellular);}catch(RuntimeException ignored){}pool.shutdownNow();status="已停止";simDiagnostics="服務已停止";channels="等待重新啟動";metrics="服務已停止";stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
 }
