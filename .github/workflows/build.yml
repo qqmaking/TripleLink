@@ -8,7 +8,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -22,9 +22,8 @@ jobs:
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
-      - name: Install SDK
+      - name: Install SDK and NDK
         run: |
-          command -v sdkmanager
           if sdkmanager "platforms;android-37" "build-tools;36.0.0" && test -f "$ANDROID_HOME/platforms/android-37/android.jar"; then
             echo SDK_API=37 >> "$GITHUB_ENV"
           else
@@ -32,14 +31,55 @@ jobs:
             test -f "$ANDROID_HOME/platforms/android-36/android.jar"
             echo SDK_API=36 >> "$GITHUB_ENV"
           fi
-      - run: bash tests/test-speed.sh
-      - run: cd server && python3 -m unittest -v
-      - name: Build preview APK
+          sdkmanager "ndk;28.2.13676358"
+      - name: Fetch pinned open source tunnel
         run: |
-          gradle --no-daemon :app:assembleDebug -PsdkApi="$SDK_API"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+          src="$RUNNER_TEMP/hev"
+          git init "$src"
+          git -C "$src" remote add origin https://github.com/heiher/hev-socks5-tunnel.git
+          git -C "$src" fetch --depth 1 origin 75dbc1e9ace6c70d3d1b94df7c283efe1de7effc
+          git -C "$src" checkout --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = 75dbc1e9ace6c70d3d1b94df7c283efe1de7effc
+          git -C "$src" submodule update --init --recursive --depth 1
+          echo "HEV_SRC=$src" >> "$GITHUB_ENV"
+      - name: Build native tunnel
+        run: |
+          out="$PWD/app/src/main/jniLibs"
+          mkdir -p "$out" app/src/main/assets/third-party-licenses
+          "$ANDROID_HOME/ndk/28.2.13676358/ndk-build" -C "$HEV_SRC" -j2 NDK_PROJECT_PATH="$HEV_SRC" APP_BUILD_SCRIPT="$HEV_SRC/Android.mk" NDK_APPLICATION_MK="$HEV_SRC/Application.mk" NDK_OUT="$RUNNER_TEMP/hev-obj" NDK_LIBS_OUT="$out" APP_ABI="arm64-v8a x86_64" APP_CFLAGS="-O3 -DPKGNAME=tw/triplelink/boost -DCLSNAME=LocalTunnelEngine"
+          for abi in arm64-v8a x86_64; do
+            test -s "$out/$abi/libhev-socks5-tunnel.so"
+          done
+          find "$HEV_SRC" -type f \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' \) -not -path '*/.git/*' | while IFS= read -r f; do
+            rel="${f#"$HEV_SRC"/}"
+            dest="app/src/main/assets/third-party-licenses/$rel"
+            mkdir -p "$(dirname "$dest")"
+            cp "$f" "$dest"
+          done
+      - name: Host SOCKS5 route and speed tests
+        run: |
+          bash tests/test-speed.sh
+          bash tests/test-local-flow.sh
+      - name: Legacy relay regression
+        run: cd server && python3 -m unittest -v
+      - name: Build unsigned release APK
+        run: |
+          gradle --no-daemon :app:assembleRelease -PsdkApi="$SDK_API"
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk"
+          for abi in arm64-v8a x86_64; do
+            unzip -Z1 "$apk" | grep -Fx "lib/$abi/libhev-socks5-tunnel.so"
+          done
+          mkdir -p handoff
+          cp "$apk" handoff/TripleLink-v0.3.0-unsigned.apk
+          sigjar="$(find "$HOME/.gradle/caches/modules-2/files-2.1/com.android.tools.build/apksig" -type f -name 'apksig-*.jar' | sort -V | tail -1)"
+          test -s "$sigjar"
+          cp "$sigjar" handoff/apksig.jar
+          cp /usr/share/common-licenses/Apache-2.0 handoff/apksig-LICENSE.txt
+          (cd handoff && sha256sum *.apk *.jar > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
-          name: TripleLink-preview-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: TripleLink-v0.3.0-signing-handoff
+          path: handoff/
           if-no-files-found: error

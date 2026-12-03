@@ -34,10 +34,10 @@ public final class SpeedTestActivity extends Activity {
         label("測試會使用行動數據，可能產生費用；三路進階測試最多約 75 MB 應用層資料，另有協定流量。高速網路短測可能低估峰值。",14,0xff805526);
         startButtons.add(button("測試各路獨立速度（依序）",v->run("speed_individual")));
         startButtons.add(button("測試各路同時速度（並行）",v->run("speed_parallel")));
-        startButtons.add(button("實測目前預設網路 / VPN 聚合速度",v->run("speed_default")));
+        startButtons.add(button("實測目前預設網路 / 本機分流速度",v->run("speed_default")));
         cancel=button("取消測速",v->startForegroundService(new Intent(this,BondService.class).setAction("speed_cancel")));
         label("測試結果",21,0xff10243b);busy=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);busy.setIndeterminate(true);root.addView(busy);status=label(BondService.speedStatus,16,0xff16695f);results=label(BondService.speedResults,16,0xff10243b);results.setTextIsSelectable(true);
-        label("延遲為 HTTPS 首回應時間中位數（含可能的連線建立）；抖動為相鄰成功取樣差值平均。並非 ICMP Ping；不宣稱為封包遺失率。各路獨立結果不可相加當成 VPN 速度。",13,0xff47637a);
+        label("延遲為 HTTPS 首回應時間中位數（含可能的連線建立）；抖動為相鄰成功取樣差值平均。並非 ICMP Ping；不宣稱為封包遺失率。各路獨立結果不可相加當成單一連線速度。各路實測請先停止本機分流；測試後可再次開啟。",13,0xff47637a);
     }
     private final Runnable update=new Runnable(){@Override public void run(){if(!visible)return;boolean active=BondService.speedRunning;channels.setText(BondService.channels);status.setText(BondService.speedStatus);results.setText(BondService.speedResults);busy.setVisibility(active?View.VISIBLE:View.GONE);cancel.setEnabled(active);for(Button b:startButtons)b.setEnabled(!active);for(int i=0;i<plan.getChildCount();i++)plan.getChildAt(i).setEnabled(!active);handler.postDelayed(this,250);}};
     @Override protected void onResume(){super.onResume();visible=true;handler.post(update);}
