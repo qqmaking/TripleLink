@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -18,12 +18,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
       - name: Install SDK
         run: |
-          if sdkmanager "platforms;android-37" "build-tools;36.0.0"; then
+          command -v sdkmanager
+          if sdkmanager "platforms;android-37" "build-tools;36.0.0" && test -f "$ANDROID_HOME/platforms/android-37/android.jar"; then
             echo SDK_API=37 >> "$GITHUB_ENV"
           else
             sdkmanager "platforms;android-36" "build-tools;36.0.0"
+            test -f "$ANDROID_HOME/platforms/android-36/android.jar"
             echo SDK_API=36 >> "$GITHUB_ENV"
           fi
       - run: bash tests/test-speed.sh
