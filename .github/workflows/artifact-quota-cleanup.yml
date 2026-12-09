@@ -1,0 +1,39 @@
+name: Artifact quota cleanup 2026-12-09
+on:
+  push:
+    branches: ['maintenance/artifact-quota-20261209']
+    paths: ['.github/workflows/artifact-quota-cleanup.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: artifact-quota-cleanup-20261209
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete only audited obsolete artifact IDs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" | jq -s '[.[].artifacts[]]' > "$RUNNER_TEMP/artifacts.json"
+          count=0
+          bytes=0
+          while IFS=$'\t' read -r id name size; do
+            if jq -e --argjson id "$id" --arg name "$name" --argjson size "$size" 'any(.[]; .id == $id and .name == $name and .size_in_bytes == $size and .expired == false)' "$RUNNER_TEMP/artifacts.json" >/dev/null; then
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --silent
+              count=$((count+1))
+              bytes=$((bytes+size))
+              echo "Deleted confirmed obsolete artifact $id $name ($size bytes)"
+            else
+              echo "Skipped absent or changed artifact $id $name"
+            fi
+          done <<'ARTIFACTS'
+          15679225115	TripleLink-v0.3.0-signing-handoff	1493220
+          ARTIFACTS
+          printf 'Deleted %s obsolete artifacts; freed %s bytes.\n' "$count" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
