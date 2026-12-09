@@ -37,3 +37,59 @@ jobs:
           15679225115	TripleLink-v0.3.0-signing-handoff	1493220
           ARTIFACTS
           printf 'Deleted %s obsolete artifacts; freed %s bytes.\n' "$count" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+  archive:
+    needs: cleanup
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - name: Archive selected builds in non-public draft and verify before deletion
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="ci-artifact-draft-archive-20261209"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Private draft CI artifact archive 2026-12-09" --notes "Owner-only draft. Historical build ZIPs, not public releases. Keep this release in draft; do not publish signing handoff or other archived assets."
+          fi
+          test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" | jq -s '[.[].artifacts[]]' > "$RUNNER_TEMP/archive-list.json"
+          count=0
+          bytes=0
+          while IFS=$'\t' read -r id name size; do
+            if ! jq -e --argjson id "$id" --arg name "$name" --argjson size "$size" 'any(.[]; .id == $id and .name == $name and .size_in_bytes == $size and .expired == false)' "$RUNNER_TEMP/archive-list.json" >/dev/null; then
+              echo "Skipped absent or changed artifact $id $name"
+              continue
+            fi
+            dir="$(mktemp -d "$RUNNER_TEMP/artifact-archive.XXXXXX")"
+            runid="$(jq -r --argjson id "$id" '.[] | select(.id == $id) | .workflow_run.id // "unknown"' "$RUNNER_TEMP/archive-list.json")"
+            filename="artifact-$id-run-$runid-$name.zip"
+            for attempt in 1 2 3; do
+              if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$dir/$filename" && unzip -tq "$dir/$filename"; then break; fi
+              if [[ "$attempt" = 3 ]]; then exit 1; fi
+              sleep 3
+            done
+            digest="$(sha256sum "$dir/$filename" | cut -d' ' -f1)"
+            test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+            if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -Fxq "$filename"; then
+              gh release upload "$tag" "$dir/$filename" --repo "$GITHUB_REPOSITORY"
+            fi
+            mkdir "$dir/verify"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$filename" --dir "$dir/verify"
+            echo "$digest  $dir/verify/$filename" | sha256sum -c -
+            test "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" --silent
+            count=$((count+1))
+            bytes=$((bytes+size))
+            echo "Draft-archived and verified $id $name ($size bytes)"
+            rm -rf "$dir"
+          done <<'ARTIFACTS'
+          15704655457	TripleLink-v0.6.0-signing-handoff	1161937
+          15704075307	TripleLink-v0.5.0-signing-handoff	1157332
+          15685457988	TripleLink-v0.4.0-signing-handoff	1153415
+          15677481375	TripleLink-preview-APK	811715
+          ARTIFACTS
+          printf 'Draft-archived, verified and removed %s retained artifacts; freed %s bytes.\n' "$count" "$bytes" | tee -a "$GITHUB_STEP_SUMMARY"
